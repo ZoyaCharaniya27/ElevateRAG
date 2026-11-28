@@ -155,16 +155,18 @@ By backend (avg overall score / avg retrieval ms):
 - qdrant 0.555 / 522 ms, pgvector 0.539 / 807 ms, chroma 0.523 / 671 ms.
 
 By mode: vector 0.579 > hybrid 0.555 > graph 0.483.
+(Here `hybrid` is the *old* dense+keyword blend — now `dense_hybrid`; see the note in §6.5.
+`hybrid` was later redefined to fused vector+graph and has not yet been re-measured.)
 
 By LLM: mistral 0.550 (~24.8 s/gen) vs llama3 0.528 (~26.3 s/gen).
 
 **Interpretation.** The three vector backends scored within a narrow band (0.523–0.555),
 which is expected: they hold identical embeddings and all effectively do near-exact search at
 this scale, so differences are noise rather than a real ranking. Qdrant showed the lowest
-average retrieval latency. Vector and hybrid retrieval beat graph; graph scored lowest and was
-slowest, consistent with the knowledge graph being sparsely populated. mistral slightly
-outperformed llama3. recall@k and latency-percentile metrics were added after this run and so
-are not in these numbers.
+average retrieval latency. Vector and the dense+keyword blend beat graph; graph scored lowest
+and was slowest, consistent with the knowledge graph being empty/sparsely populated at the
+time. mistral slightly outperformed llama3. recall@k and latency-percentile metrics, and the
+fused-hybrid redefinition, came after this run and so are not reflected in these numbers.
 
 ### 6.2 1000-document run (in progress)
 
@@ -278,16 +280,24 @@ the LLM call is remote. This mixes a cheap local answer model with a high-qualit
 
 | Mode | What it queries | Avg accuracy (53-doc run) | Avg retrieval latency | Status |
 |---|---|---|---|---|
-| vector | vector DB only | 0.579 (best) | ~102 ms | Strong for factual lookups. |
-| hybrid | vector + keyword blend | 0.555 | ~148 ms | Close to vector here. |
+| vector | vector DB (dense) only | 0.579 (best) | ~102 ms | Strong for factual lookups. |
+| hybrid (as measured) | vector + keyword blend | 0.555 | ~148 ms | **Historical:** at the 53-doc run `hybrid` still meant the dense+keyword blend (now `dense_hybrid`). |
 | graph | Neo4j knowledge graph | 0.483 (lowest) | ~1751 ms (slowest) | Was empty in the 53-doc run; now populated (§6.2a). |
 
-**Honest reading:** vector retrieval was both the most accurate and the fastest for this
-factual-lookup question set; hybrid was comparable; graph was lowest and slowest. Crucially,
-the 53-doc graph numbers reflect an **empty** graph. Now that extraction works and the graph is
-populated, the graph/hybrid numbers should be re-measured — graph may still trail vector for
-pure factual lookups (its strength is relationship/multi-hop queries, which this question set
-does not emphasize), but it will no longer be empty.
+**Important — `hybrid` was redefined after this run.** The 53-doc numbers above were taken
+when `hybrid` meant *dense + keyword* within the vector store. `hybrid` now means **fused
+vector + graph** (Reciprocal Rank Fusion; see §6.2b), and the old dense+keyword blend is the
+separate `dense_hybrid` mode. So the "hybrid 0.555" figure describes today's `dense_hybrid`,
+**not** today's fused `hybrid`. The fused-hybrid numbers have not been measured yet and must
+come from a fresh run on a populated graph.
+
+**Honest reading (of the 53-doc run):** dense vector retrieval was the most accurate and
+fastest for this factual-lookup question set; the dense+keyword blend (`dense_hybrid`) was
+comparable; graph was lowest and slowest **because it was empty**. Now that extraction works
+and the graph is populated, both `graph` and the new fused `hybrid` should be re-measured —
+graph may still trail vector on pure factual lookups (its strength is relationship/multi-hop
+queries, which this question set does not emphasize), but it will no longer be empty, and
+fused `hybrid` (vector + graph) is a genuinely different signal from the old keyword blend.
 
 ## 7. Limitations (stated plainly)
 
