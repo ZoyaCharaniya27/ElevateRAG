@@ -43,31 +43,47 @@ each question to the best retrieval mode — and ask questions interactively.
 ### 1. Clone and Setup
 
 ```bash
-git clone https://github.com/EnggTalha/Graph_Rag.git
-cd Graph_Rag
+git clone https://github.com/ZoyaCharaniya27/ElevateRAG.git
+cd ElevateRAG
 ```
 
-### 2. Start Docker Services
+### 2. Install Python Dependencies (Python 3.11 recommended)
+
+Use a virtual environment. Newer Python (3.14) can pull incompatible library versions, so
+3.11 is the tested target.
 
 ```bash
-docker compose up -d
-```
+# Linux / macOS
+python3.11 -m venv venv && source venv/bin/activate
 
-### 3. Install Python Dependencies
+# Windows (PowerShell)
+# py -3.11 -m venv venv ; .\venv\Scripts\Activate.ps1
 
-```bash
-conda create -n graph_rag python=3.11 -y
-conda activate graph_rag
+python -m pip install --upgrade pip
 pip install -r requirements.txt
+pip install qdrant-client chromadb datasets    # optional: Qdrant/Chroma backends + HotpotQA loader
+```
+
+### 3. Start Docker Services
+
+```bash
+docker compose up -d        # PostgreSQL (pgvector) + Neo4j
 ```
 
 ### 4. Configure Environment
 
 ```bash
 cp .env.example .env
-# Edit .env to set your LLM provider
-# Default: uses local Ollama (free, no API key needed)
 ```
+Edit `.env` and set at least:
+```
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/LAW_RAG_DB
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=neo4j_password_change_me
+OLLAMA_BASE_URL=http://localhost:11434
+```
+(Match the Postgres/Neo4j values to `docker-compose.yml`. Default LLM is local Ollama — no API key.)
 
 ### 5. Initialize Database
 
@@ -75,18 +91,23 @@ cp .env.example .env
 python init_database.py
 ```
 
-### 6. Start Using
+### 6. Pull LLMs and Ingest Documents
 
-**Interactive CLI:**
 ```bash
-python cli.py
+ollama pull mistral && ollama pull llama3 && ollama pull qwen3:0.6b   # qwen3:0.6b = graph extractor
+python data/generate_dataset.py                       # authored corpus -> data/corpus/
+python -m ingestion.ingest --documents ./data/corpus --clean          # add --fast to skip the graph
 ```
 
-**REST API Server:**
+### 7. Ask Questions (interactive)
+
 ```bash
-python -m agent.api
-# Visit http://localhost:8000/docs for API documentation
+python -m benchmark.ask --router rules
+# or, after running the benchmark below, use the winning config:
+# python -m benchmark.ask --auto-best --results results/comparison_summary.csv --router rules
 ```
+
+The original FastAPI app and CLI still work too (`python -m agent.api`, `python cli.py`).
 
 ## 🛠️ Technology Stack
 
@@ -102,7 +123,7 @@ python -m agent.api
 ## 📁 Project Structure
 
 ```
-Graph_Rag/
+ElevateRAG/
 ├── agent/              # Core RAG agent and API
 │   └── vector_store/   # Swappable vector DB adapters (pgvector/qdrant/chroma)
 ├── benchmark/          # Vector DB + multi-LLM comparison runner
@@ -122,17 +143,18 @@ Graph_Rag/
 # Start services
 docker compose up -d
 
-# Ingest documents
-python -m ingestion.ingest --documents ./data --watch --verbose
+# Ingest the corpus (build it first with: python data/generate_dataset.py)
+python -m ingestion.ingest --documents ./data/corpus --clean         # add --fast to skip the graph
 
-# Start API server
+# Interactive Q&A (router picks the mode per question)
+python -m benchmark.ask --router rules
+
+# Run the benchmark (vector DB x mode x LLM comparison -> results/comparison_summary.csv)
+python -m benchmark --backends pgvector qdrant chroma --load-from-pg --llms mistral llama3 --modes vector graph hybrid
+
+# Start the original API server / CLI (optional)
 python -m agent.api
-
-# Start CLI
 python cli.py
-
-# Run the benchmark (vector DB + LLM comparison -> results/comparison_summary.csv)
-python -m benchmark --backends pgvector qdrant chroma --load-from-pg --llms mistral llama3
 
 # View logs
 docker compose logs -f
@@ -187,9 +209,10 @@ evidence-based), use the real-dataset loader. It requires a one-time download vi
 ```bash
 pip install datasets
 python data/load_real_dataset.py --num-questions 100 --max-docs 5000
-python -m ingestion.ingest --documents ./data/corpus_real --clean --fast
+# ingest WITH the graph (omit --fast) so graph/hybrid modes work on multi-hop questions
+python -m ingestion.ingest --documents ./data/corpus_real --clean
 python -m benchmark --backends pgvector qdrant chroma --load-from-pg \
-  --llms mistral llama3 --modes vector hybrid \
+  --llms mistral llama3 --modes vector graph hybrid \
   --questions data/eval_questions_real.json --output results/real.csv
 ```
 
@@ -403,10 +426,11 @@ psql "$DATABASE_URL" -f sql/migrations/001_fix_hybrid_search_float_type.sql
 
 **Graph mode returns 0 results / Neo4j warns `label Episode does not exist`** — the
 knowledge graph has not been populated yet. Graph retrieval reads `Episode` nodes created
-during ingestion. Run ingestion with graph building enabled (the default) so episodes exist:
+during ingestion. Pull the extraction model (`ollama pull qwen3:0.6b`) and run ingestion with
+graph building enabled (omit `--fast`) so episodes exist:
 
 ```bash
-python -m ingestion.ingest --documents ./data
+python -m ingestion.ingest --documents ./data/corpus --clean
 ```
 
 An empty graph is not an error; the benchmark records 0 graph results and continues.
