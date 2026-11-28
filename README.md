@@ -109,6 +109,35 @@ python -m benchmark.ask --router rules
 
 The original FastAPI app and CLI still work too (`python -m agent.api`, `python cli.py`).
 
+### Streamlit upload and comparison app
+
+Start the interactive app after installing the dependencies and configuring the database
+services:
+
+```bash
+streamlit run streamlit_app.py
+```
+
+The app can upload supported documents, ingest them into PostgreSQL/pgvector and Neo4j,
+ask questions with vector-only, graph-only, or hybrid retrieval, and show the selected
+database, model, embedding model, retrieved sources, latency, and token usage. Qdrant is
+populated from the same PostgreSQL chunks when selected.
+
+For mixed local/API model comparisons, set the relevant keys in `.env`. Model names use
+provider prefixes, for example `ollama:llama3.2`, `gemini:gemini-3.8-flash`, or
+`openai:gpt-4o-mini`. Gemini uses Google's OpenAI-compatible API endpoint. Other
+OpenAI-compatible APIs can use `openai-compatible:model-id` with `LLM_BASE_URL` and
+`LLM_API_KEY` configured. API access and free quotas vary by provider. Graph extraction
+uses its own `GRAPH_EXTRACTION_MODEL` and `GRAPH_EXTRACTION_BASE_URL`, independent of the
+answer model selected in the UI. The Gemini endpoint follows Google's
+[OpenAI compatibility API](https://ai.google.dev/gemini-api/docs/openai).
+
+The **Compare configurations** tab runs selected vector backends × retrieval approaches ×
+answer models against `data/eval_questions.json` and offers a downloadable
+`results/streamlit_comparison.csv`. The CSV contains answer scores, retrieval recall,
+latencies, token counts, answers, and errors. It compares the provided evaluation set; it
+does not automatically create human-verified labels for uploaded documents.
+
 ## 🛠️ Technology Stack
 
 | Component | Technology |

@@ -199,6 +199,7 @@ secrets/
 # Benchmark local vector-store data and generated results
 data/qdrant/
 data/chroma/
+data/uploads/
 # Scaled corpus is regenerated from data/generate_large_corpus.py; don't commit the 900 files
 data/corpus/10_Scaled_Reference/
 # Real dataset is downloaded/regenerated from data/load_real_dataset.py; don't commit it

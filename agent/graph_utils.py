@@ -169,8 +169,11 @@ class Neo4jGraphClient:
             raise ValueError("NEO4J_PASSWORD environment variable not set")
         
         # LLM configuration
-        self.llm_base_url = os.getenv("LLM_BASE_URL", "http://localhost:11434")
-        self.llm_choice = os.getenv("LLM_CHOICE", "qwen3:0.6b")
+        self.llm_base_url = os.getenv(
+            "GRAPH_EXTRACTION_BASE_URL",
+            os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
+        )
+        self.llm_choice = os.getenv("GRAPH_EXTRACTION_MODEL", "qwen3:0.6b")
         
         # Embedding configuration
         self.embedding_model = 'all-MiniLM-L6-v2'
@@ -360,18 +363,48 @@ class Neo4jGraphClient:
             await self.initialize()
         
         try:
-            # Generate embedding for the query
-            query_embedding = await self.generate_embedding(query)
-            
+            # Rank episodes by query-term matches against their mentioned entities,
+            # one-hop RELATED_TO neighbors, and text. This makes graph retrieval
+            # query-dependent and uses the graph structure rather than returning the
+            # first arbitrary episodes in the database.
+            stop_words = {
+                "about", "after", "also", "and", "are", "can", "does", "for",
+                "from", "how", "into", "that", "the", "their", "them", "then",
+                "there", "these", "this", "those", "what", "when", "where",
+                "which", "who", "why", "with", "would",
+            }
+            terms = list(dict.fromkeys(
+                term.lower().strip(".,?!:;()[]{}\"'")
+                for term in query.split()
+                if len(term.strip(".,?!:;()[]{}\"'")) > 2
+                and term.lower().strip(".,?!:;()[]{}\"'") not in stop_words
+            ))
+            if not terms:
+                terms = [query.lower().strip()]
+
             async with self.driver.session() as session:
-                # Simple search - find episodes with similar content
                 results = await session.run(
                     """
                     MATCH (e:Episode)
-                    RETURN e.id as id, e.content as content, e.source as source,
-                           e.timestamp as timestamp
+                    OPTIONAL MATCH (e)-[:MENTIONS]->(direct:Entity)
+                    OPTIONAL MATCH (direct)-[:RELATED_TO]-(neighbor:Entity)
+                    WITH e, collect(DISTINCT direct) + collect(DISTINCT neighbor) AS entities
+                    WITH e, entities,
+                         reduce(score = 0, term IN $terms |
+                           score + CASE
+                             WHEN any(entity IN entities WHERE entity IS NOT NULL
+                                      AND toLower(entity.name) CONTAINS term) THEN 2
+                             WHEN toLower(e.content) CONTAINS term THEN 1
+                             ELSE 0
+                           END) AS relevance
+                    WHERE relevance > 0
+                    RETURN e.id AS id, e.content AS content, e.source AS source,
+                           e.timestamp AS timestamp, e.metadata AS metadata,
+                           relevance AS graph_score
+                    ORDER BY graph_score DESC, timestamp DESC
                     LIMIT $limit
                     """,
+                    terms=terms,
                     limit=limit
                 )
                 

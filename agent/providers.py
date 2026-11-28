@@ -49,7 +49,11 @@ def _load_sentence_transformer(model_name: str, local_path: Optional[str] = None
 
 def get_llm_model(model_choice: Optional[str] = None) -> Union[str, Model]:
     """
-    Get LLM model served by Ollama (for pydantic_ai.Agent).
+    Build an LLM model for Ollama, OpenAI, or Gemini's OpenAI-compatible API.
+
+    Benchmark model names may be prefixed with ``ollama:``, ``openai:``, or
+    ``gemini:`` so different providers can be evaluated in one run. Unprefixed
+    names keep the configured default provider (Ollama by default).
 
     Args:
         model_choice: Optional override for model choice
@@ -57,11 +61,43 @@ def get_llm_model(model_choice: Optional[str] = None) -> Union[str, Model]:
     Returns:
         Model string or Model instance for pydantic_ai
     """
-    llm_choice = model_choice or os.getenv('LLM_CHOICE', 'mistral')
-    base_url = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434')
-    
-    # Use OpenAI-compatible mode with /v1 endpoint
-    provider = OpenAIProvider(base_url=f"{base_url}/v1")
+    choice = model_choice or os.getenv('LLM_CHOICE', 'mistral')
+    default_provider = os.getenv('LLM_PROVIDER', 'ollama').strip().lower()
+    if ':' in choice:
+        provider_name, llm_choice = choice.split(':', 1)
+        provider_name = provider_name.strip().lower()
+        llm_choice = llm_choice.strip()
+    else:
+        provider_name, llm_choice = default_provider, choice
+
+    if provider_name in ('ollama', 'llama.cpp', 'local'):
+        base_url = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
+        if not base_url.endswith('/v1'):
+            base_url += '/v1'
+        api_key = os.getenv('OLLAMA_API_KEY', 'ollama')
+    elif provider_name == 'openai':
+        base_url = os.getenv('OPENAI_BASE_URL', 'https://api.openai.com/v1').rstrip('/')
+        api_key = os.getenv('OPENAI_API_KEY') or os.getenv('LLM_API_KEY')
+    elif provider_name in ('gemini', 'google'):
+        base_url = os.getenv(
+            'GEMINI_OPENAI_BASE_URL',
+            'https://generativelanguage.googleapis.com/v1beta/openai/',
+        ).rstrip('/')
+        api_key = os.getenv('GEMINI_API_KEY') or os.getenv('LLM_API_KEY')
+    elif provider_name in ('openai-compatible', 'compatible'):
+        base_url = os.getenv('LLM_BASE_URL')
+        api_key = os.getenv('LLM_API_KEY') or os.getenv('OPENAI_API_KEY')
+        if not base_url:
+            raise ValueError('Set LLM_BASE_URL for the openai-compatible provider.')
+    else:
+        raise ValueError(
+            f"Unsupported LLM provider '{provider_name}'. "
+            "Use ollama:, openai:, gemini:, or openai-compatible:."
+        )
+
+    if not api_key:
+        raise ValueError(f"Set an API key for the '{provider_name}' provider.")
+    provider = OpenAIProvider(base_url=base_url, api_key=api_key)
     return OpenAIChatModel(model_name=llm_choice, provider=provider)
 
 
@@ -114,7 +150,7 @@ def get_ingestion_model() -> Model:
 # Provider information functions
 def get_llm_provider() -> str:
     """Get the LLM provider name."""
-    return os.getenv('LLM_PROVIDER', 'openai')
+    return os.getenv('LLM_PROVIDER', 'ollama')
 
 
 def get_embedding_provider() -> str:
