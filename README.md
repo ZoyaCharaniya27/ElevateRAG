@@ -211,9 +211,7 @@ pip install datasets
 python data/load_real_dataset.py --num-questions 100 --max-docs 5000
 # ingest WITH the graph (omit --fast) so graph/hybrid modes work on multi-hop questions
 python -m ingestion.ingest --documents ./data/corpus_real --clean
-python -m benchmark --backends pgvector qdrant chroma --load-from-pg \
-  --llms mistral llama3 --modes vector graph hybrid \
-  --questions data/eval_questions_real.json --output results/real.csv
+python -m benchmark --backends pgvector qdrant chroma --load-from-pg --llms mistral llama3 --modes vector graph hybrid --questions data/eval_questions_real.json --output results/real.csv
 ```
 
 This writes passages to `data/corpus_real/` and a golden set to `data/eval_questions_real.json`
@@ -241,11 +239,7 @@ copies the chunks already stored in pgvector into Qdrant and ChromaDB so the com
 fair (it is a no-op for pgvector):
 
 ```bash
-python -m benchmark \
-  --backends pgvector qdrant chroma \
-  --load-from-pg \
-  --llms mistral \
-  --output results/comparison_summary.csv
+python -m benchmark --backends pgvector qdrant chroma --load-from-pg --llms mistral --modes vector graph hybrid --output results/comparison_summary.csv
 ```
 
 Each backend contributes rows for every question × mode (`vector`, `graph`, `hybrid`) with
@@ -257,20 +251,13 @@ Compare several LLMs on identical retrieved context (local Ollama models and/or
 OpenAI-compatible APIs configured in `.env`):
 
 ```bash
-python -m benchmark \
-  --backends pgvector \
-  --llms mistral llama3 \
-  --output results/comparison_summary.csv
+python -m benchmark --backends pgvector --llms mistral llama3 --modes vector graph hybrid --output results/comparison_summary.csv
 ```
 
 ### 3. Combined comparison (all backends × all LLMs)
 
 ```bash
-python -m benchmark \
-  --backends pgvector qdrant chroma --load-from-pg \
-  --llms mistral llama3 \
-  --modes vector graph hybrid \
-  --output results/comparison_summary.csv
+python -m benchmark --backends pgvector qdrant chroma --load-from-pg --llms mistral llama3 --modes vector graph hybrid --output results/comparison_summary.csv
 ```
 
 ### Output
@@ -354,19 +341,24 @@ python -m benchmark.ask --backend qdrant --router llm    # LLM router on qdrant
 python -m benchmark.ask --mode vector --router none      # fixed mode, no routing
 ```
 
-**Two-phase "run everything, chat with the best"**: first the benchmark compares all
-DBs × modes × LLMs into a CSV; then the chat uses the winning DB + LLM (the router still
-picks the mode per question):
+**Two-phase "run everything, chat with the best"**: Phase 1 runs the benchmark over all
+backends × modes × LLMs and writes the CSV; Phase 2 starts the interactive chat configured
+with the winning DB + LLM from that CSV (the router still picks the mode per question).
+
+Commands are shown on a single line so they paste directly into both bash and PowerShell
+(PowerShell's line-continuation is a backtick `` ` ``, not `\`).
 
 ```bash
-# Phase 1 — benchmark everything -> results/comparison_summary.csv
-python -m benchmark --backends pgvector qdrant chroma --load-from-pg \
-  --llms mistral llama3 --modes vector graph hybrid \
-  --questions data/eval_questions_real.json --output results/comparison_summary.csv
+# Phase 1 — benchmark everything -> results/comparison_summary.csv + results/golden_report.md
+python -m benchmark --backends pgvector qdrant chroma --load-from-pg --llms mistral llama3 --modes vector graph hybrid --output results/comparison_summary.csv
 
 # Phase 2 — chat configured with the winners from that CSV
 python -m benchmark.ask --auto-best --results results/comparison_summary.csv --router rules
 ```
+
+For the real (HotpotQA) dataset, add `--questions data/eval_questions_real.json` to the
+Phase 1 command (and point `--output` at e.g. `results/real.csv`, then `--results results/real.csv`
+in Phase 2).
 
 `--auto-best` reads the CSV and selects the winning **LLM** (highest avg score) and
 **backend** (by default the fastest among backends within a small accuracy tolerance, since
@@ -394,13 +386,10 @@ The **router** picks one mode per question instead of running all of them:
 
 ```bash
 # rule-based router (offline, zero model cost)
-python -m benchmark --backends pgvector qdrant chroma --load-from-pg \
-  --llms mistral llama3 --router rules \
-  --questions data/eval_questions_real.json --output results/routed.csv
+python -m benchmark --backends pgvector qdrant chroma --load-from-pg --llms mistral llama3 --router rules --questions data/eval_questions_real.json --output results/routed.csv
 
 # LLM router + oracle upper bound in the report
-python -m benchmark --backends pgvector --llms mistral --router llm --router-model mistral \
-  --questions data/eval_questions_real.json --output results/routed_llm.csv
+python -m benchmark --backends pgvector --llms mistral --router llm --router-model mistral --questions data/eval_questions_real.json --output results/routed_llm.csv
 ```
 
 The report's **Router analysis** shows static baselines, the oracle upper bound, the router's
