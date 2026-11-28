@@ -1,23 +1,37 @@
-# Graph-RAG - Open Source Hybrid Search with Knowledge Graphs
+# ElevateRAG — Hybrid RAG with Swappable Vector DBs, a Query Router, and a Benchmark
 
-A completely **free and open source** Retrieval-Augmented Generation (RAG) system that combines **Vector Search** (PostgreSQL with pgvector) and **Knowledge Graphs** (Neo4j) for semantic understanding and context-aware question answering.
+ElevateRAG is a Retrieval-Augmented Generation system that combines **vector search**
+(PostgreSQL+pgvector, Qdrant, or ChromaDB — swappable behind one interface) with a **Neo4j
+knowledge graph**, and adds a **benchmark harness** and a **query router** on top. It lets
+you *compare* vector databases, retrieval modes, and LLMs on one shared index, then *route*
+each question to the best retrieval mode — and ask questions interactively.
 
 ## 🎯 Key Features
 
-- **100% Open Source**: MIT License, free forever
-- **Hybrid Search**: Vector embeddings + knowledge graph traversal
-- **Free LLM Models**: Use Ollama locally or any API provider
-- **Auto-Ingestion**: Watch directories and automatically process documents
-- **Knowledge Extraction**: Extract entities and relationships automatically
-- **REST API**: FastAPI-based endpoints for integration
-- **CLI Interface**: Interactive command-line chat
-- **Docker Ready**: Pre-configured containerized setup
+- **Swappable vector DBs**: one `BaseVectorStore` interface, three backends — **pgvector**
+  (default), **Qdrant** (embedded), **ChromaDB** (persistent). Same embedded chunks run
+  against each.
+- **Four retrieval modes**: `vector` (dense), `graph` (Neo4j), `hybrid` (**fused** vector+graph
+  via Reciprocal Rank Fusion), and `dense_hybrid` (dense+keyword).
+- **Query router**: routes each question to a mode — `rules` (keyword/pattern), `llm`
+  (classifier), or `oracle` (post-hoc upper bound). Prints the chosen route live.
+- **Benchmark harness**: compares backends × modes × LLMs over an evaluation set and writes
+  `results/comparison_summary.csv` + `results/golden_report.md` with golden scoring
+  (token-F1, keyword coverage, embedding similarity), **recall@k**, and **latency percentiles**.
+- **Interactive Q&A**: `python -m benchmark.ask` — ask questions, see the route, backend,
+  sources, latency, and answer. `--auto-best` reads the benchmark results and runs on the
+  winning backend + LLM.
+- **Two datasets, offline**: a deterministic synthetic compliance corpus and a real
+  **HotpotQA** loader (gold passages labelled for recall@k).
+- **Free & local**: local Ollama models (no API key) or any OpenAI-compatible endpoint.
 
 ## 📚 Documentation
 
 - **[INSTALLATION.md](INSTALLATION.md)** - Setup and installation guide
-- **[docs/BENCHMARK_GUIDE.md](docs/BENCHMARK_GUIDE.md)** - How the vector-DB adapters and the
-  multi-LLM benchmark work, end to end
+- **[docs/PROJECT_REPORT.md](docs/PROJECT_REPORT.md)** - Architecture, metrics, measured
+  results, comparisons, and limitations
+- **[docs/BENCHMARK_GUIDE.md](docs/BENCHMARK_GUIDE.md)** - How the vector-DB adapters, the
+  router, and the multi-LLM benchmark work, end to end
 
 ## 🚀 Quick Start (5 minutes)
 

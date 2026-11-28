@@ -1,9 +1,9 @@
-# Project Report: Vector-DB and LLM Benchmarking Extension for Graph-RAG
+# ElevateRAG — Project Report: Swappable Vector DBs, a Query Router, and a Benchmark
 
 ## 1. Summary
 
-This project extends an existing Graph-RAG system (PostgreSQL+pgvector for vector search,
-Neo4j for a knowledge graph, local Ollama LLMs) with two capabilities:
+ElevateRAG builds on a hybrid RAG base (PostgreSQL+pgvector for vector search, Neo4j for a
+knowledge graph, local Ollama LLMs) and adds four capabilities:
 
 1. A **swappable vector-store layer** that lets the same embedded chunks be queried against
    three vector databases — PostgreSQL+pgvector (default), Qdrant (embedded), and ChromaDB
@@ -13,10 +13,17 @@ Neo4j for a knowledge graph, local Ollama LLMs) with two capabilities:
    token usage, answer text, and golden-standard accuracy scores (token-F1, keyword
    coverage, embedding similarity, optional LLM-judge), plus retrieval recall@k and latency
    percentiles, into a CSV and a Markdown report.
+3. A **query router** (`rules` / `llm` / `oracle`) that selects a retrieval mode per question
+   — `vector` for single-hop, `graph` for multi-hop/relational, `hybrid` (fused vector+graph)
+   as the fallback — and is scored against an oracle upper bound (regret = oracle − router).
+4. An **interactive terminal Q&A** (`python -m benchmark.ask`) that answers questions live,
+   showing the route chosen, backend, retrieved sources, and latency; `--auto-best` reads the
+   benchmark results and runs on the winning backend + LLM.
 
-A deterministic, offline dataset generator produces a ~1000-document compliance/markets
-corpus (111 authored documents that ground the evaluation questions, plus ~889 generated
-reference documents) with no network access or paid API keys required.
+Two offline dataset paths are provided: a deterministic synthetic compliance/markets corpus
+(111 authored documents that ground evaluation questions, scalable to ~1000 via a generator)
+and a real **HotpotQA** loader whose gold supporting passages are labelled as `relevant_source`
+for evidence-based recall@k. Neither requires a paid API key.
 
 **Status:** implemented and runnable end to end, including the knowledge graph (the entity
 extraction model must be pulled; ingestion run without `--fast` now populates Neo4j and
