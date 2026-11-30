@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-ALL_MODES = ("vector", "graph", "hybrid", "dense_hybrid")
+ALL_MODES = ("vector", "graph", "hybrid", "dense_hybrid", "closed_book")
 ROUTER_LEVELS = ("none", "rules", "llm", "oracle")
 # Modes the router is allowed to choose among (one per question).
 ROUTABLE_MODES = ("vector", "graph", "hybrid")

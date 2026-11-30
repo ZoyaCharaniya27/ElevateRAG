@@ -175,29 +175,40 @@ def build(num_questions: int, max_docs: int, seed: int) -> None:
             title_to_source[title] = rel
             doc_count += 1
 
-    # Build the golden question set. relevant_source = the first gold supporting paragraph
-    # that we actually wrote (recall@k is a hit if that document is retrieved).
+    # Build the golden question set. HotpotQA is multi-hop, so a question typically has TWO
+    # gold supporting paragraphs. We record ALL gold paragraphs that made it into the corpus
+    # as `relevant_sources` (a list) for multi-hop recall@k, and keep `relevant_source` (the
+    # first) for backward compatibility with single-label recall. We also tag a dev/test
+    # split so the benchmark can hold out a dev portion for tuning.
     questions = []
     used = 0
     for i, ex in enumerate(examples, start=1):
         if not ex["question"] or not ex["answer"]:
             continue
-        gold_source = None
-        for t in ex["gold_titles"]:
-            if t in title_to_source:
-                gold_source = title_to_source[t]
-                break
-        if gold_source is None:
+        gold_sources = [
+            title_to_source[t] for t in ex["gold_titles"] if t in title_to_source
+        ]
+        # De-duplicate while preserving order.
+        gold_sources = list(dict.fromkeys(gold_sources))
+        if not gold_sources:
             # No gold paragraph made it into the corpus (e.g. truncated by --max-docs); skip.
             continue
+        # Deterministic 20% dev / 80% test split based on the question index.
+        split = "dev" if (used % 5 == 0) else "test"
         questions.append(
             {
                 "id": f"r{used + 1}",
                 "question": ex["question"],
                 "expected": ex["answer"],
                 "must_include": _first_keywords(ex["answer"], k=3),
-                "relevant_source": gold_source,
-                "notes": f"HotpotQA validation; gold passage {gold_source}",
+                "relevant_source": gold_sources[0],      # first gold (back-compat)
+                "relevant_sources": gold_sources,          # ALL gold passages (multi-hop)
+                "num_gold": len(gold_sources),
+                "split": split,
+                "notes": (
+                    f"HotpotQA validation; {len(gold_sources)} gold passage(s): "
+                    + ", ".join(gold_sources)
+                ),
             }
         )
         used += 1

@@ -82,12 +82,15 @@ types-requests
 typing-inspection
 typing_extensions
 urllib3
-uuid
 uvicorn
 wcwidth
 websockets
 yarl
 zipp
+
+# NOTE: `uuid` was removed. It is a Python standard-library module; the PyPI
+# package of the same name is an old Python-2 backport that can shadow the
+# stdlib and break installs. Code uses the built-in `uuid` module.
 
 # Document parsing libraries
 pdfplumber

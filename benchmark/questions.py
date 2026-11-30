@@ -18,6 +18,10 @@ class EvalQuestion:
     # Relative path of the corpus file that grounds the answer, used for recall@k.
     # Taken from an explicit "relevant_source" key, else parsed from the notes string.
     relevant_source: Optional[str] = None
+    # All grounding passages (multi-hop); defaults to [relevant_source] when only one is given.
+    relevant_sources: list = field(default_factory=list)
+    # Optional dev/test tag (e.g. HotpotQA loader sets this); None if unsplit.
+    split: Optional[str] = None
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -69,11 +73,19 @@ def load_questions(path: str = DEFAULT_QUESTIONS_PATH) -> List[EvalQuestion]:
         text = item.get("question")
         if not text:
             raise ValueError(f"Question #{idx + 1} in {path} is missing 'question'.")
-        known = {"id", "question", "expected", "notes", "must_include", "relevant_source"}
+        known = {
+            "id", "question", "expected", "notes", "must_include",
+            "relevant_source", "relevant_sources", "split",
+        }
         extra = {k: v for k, v in item.items() if k not in known}
         must_include = item.get("must_include") or []
         if not isinstance(must_include, list):
             must_include = [must_include]
+        rel_one = _parse_relevant_source(item)
+        rel_many = item.get("relevant_sources") or ([rel_one] if rel_one else [])
+        if not isinstance(rel_many, list):
+            rel_many = [rel_many]
+        rel_many = [str(s).strip() for s in rel_many if s]
         questions.append(
             EvalQuestion(
                 id=str(item.get("id") or f"q{idx + 1}"),
@@ -81,7 +93,9 @@ def load_questions(path: str = DEFAULT_QUESTIONS_PATH) -> List[EvalQuestion]:
                 expected=item.get("expected"),
                 notes=item.get("notes"),
                 must_include=[str(k) for k in must_include],
-                relevant_source=_parse_relevant_source(item),
+                relevant_source=rel_one,
+                relevant_sources=rel_many,
+                split=item.get("split"),
                 extra=extra,
             )
         )
