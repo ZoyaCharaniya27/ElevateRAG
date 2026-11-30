@@ -19,8 +19,15 @@ from agent.vector_store import BaseVectorStore
 
 logger = logging.getLogger(__name__)
 
-# Max characters of a chunk's content included in the shared LLM context.
+# Max characters of a single chunk's content included in the shared LLM context.
 MAX_CHUNK_CHARS = 1200
+# Max characters of the TOTAL assembled context, shared across every retrieval mode and
+# backend. Without a total cap, modes that return more/larger chunks (e.g. fused hybrid)
+# feed the generator a bigger prompt than vector-only, so generation latency and token
+# usage are not comparable across modes (code-review defect Z6). Capping the total budget
+# identically for all modes makes the generation comparison apples-to-apples. At roughly
+# 4 chars/token this is ~1.5k tokens of context, comfortably inside small local models.
+MAX_CONTEXT_CHARS = 6000
 
 
 @dataclass
@@ -143,6 +150,17 @@ async def run_hybrid(
     return RetrievalOutcome("hybrid", merged, elapsed, "; ".join(errs))
 
 
+def run_closed_book() -> RetrievalOutcome:
+    """Closed-book baseline: NO retrieval. The model answers from its own parameters only.
+
+    This is a standard RAG baseline (a lower bound): comparing retrieval modes against
+    closed-book shows how much the retrieved context actually helps. Returns an empty
+    outcome with zero latency, so build_context produces no context and the generator
+    is prompted with the question alone (code-review defect Z4 — missing baselines).
+    """
+    return RetrievalOutcome("closed_book", [], 0.0)
+
+
 async def run_graph(query_text: str, limit: int) -> RetrievalOutcome:
     """Graph-only retrieval via the unchanged Neo4j knowledge-graph path."""
     start = time.perf_counter()
@@ -176,29 +194,57 @@ def _source_matches(record_source: str, relevant_source: str) -> bool:
     return rs.rsplit("/", 1)[-1] == want.rsplit("/", 1)[-1]
 
 
-def recall_at_k(outcome: "RetrievalOutcome", relevant_source: str):
-    """Compute recall@k signals for one retrieval.
+def recall_at_k(outcome: "RetrievalOutcome", relevant_sources):
+    """Compute recall@k signals for one retrieval against one or more gold sources.
 
-    Returns ``(hit, rank)`` where ``hit`` is 1 if the relevant source appears among the
-    retrieved records (0 otherwise), and ``rank`` is the 1-based position of the first
-    matching record (or None if not retrieved). Returns ``(None, None)`` when the question
-    has no labelled relevant source, so recall is simply not scored for it.
+    ``relevant_sources`` may be a single path (str) or a list of gold paths (multi-hop).
+
+    Returns ``(hit, rank, multi_recall)`` where:
+      * ``hit``         — 1 if ANY gold source is in the retrieved records, else 0.
+      * ``rank``        — 1-based position of the first retrieved gold source (None if none).
+      * ``multi_recall``— fraction of gold sources retrieved (e.g. 2 golds, 1 found -> 0.5).
+                          For single-gold questions this equals ``hit``.
+    Returns ``(None, None, None)`` when there are no labelled gold sources.
     """
-    if not relevant_source:
-        return None, None
+    if not relevant_sources:
+        return None, None, None
+    if isinstance(relevant_sources, str):
+        relevant_sources = [relevant_sources]
+    golds = [g for g in relevant_sources if g]
+    if not golds:
+        return None, None, None
+
+    found_rank = {}  # gold -> first rank it was retrieved at
     for i, rec in enumerate(outcome.records, start=1):
-        src = rec.get("document_source") or rec.get("source") or ""
-        if _source_matches(str(src), relevant_source):
-            return 1, i
-    return 0, None
+        src = str(rec.get("document_source") or rec.get("source") or "")
+        for g in golds:
+            if g not in found_rank and _source_matches(src, g):
+                found_rank[g] = i
+
+    if not found_rank:
+        return 0, None, 0.0
+    hit = 1
+    rank = min(found_rank.values())
+    multi_recall = len(found_rank) / len(golds)
+    return hit, rank, multi_recall
 
 
-def build_context(outcome: RetrievalOutcome) -> str:
+def build_context(
+    outcome: RetrievalOutcome, max_context_chars: int = MAX_CONTEXT_CHARS
+) -> str:
     """
     Build a single context string from retrieved records. The same string is passed to
     every LLM so generation comparisons are fair.
+
+    Two budgets keep the comparison fair across retrieval modes (Z6):
+      * each chunk is truncated to ``MAX_CHUNK_CHARS``;
+      * the TOTAL assembled context is capped at ``max_context_chars`` (shared by every
+        mode/backend), so a mode that returns more or larger chunks does not get a bigger
+        generation prompt than another. Chunks are added in ranked order until the budget
+        is reached; the final chunk is trimmed to fit rather than dropped.
     """
     parts: List[str] = []
+    used = 0
     for i, rec in enumerate(outcome.records, start=1):
         # Vector/hybrid records use 'content'; graph records also use 'content'.
         content = (rec.get("content") or "").strip()
@@ -208,5 +254,16 @@ def build_context(outcome: RetrievalOutcome) -> str:
             content = content[:MAX_CHUNK_CHARS] + " ..."
         title = rec.get("document_title") or rec.get("source") or ""
         header = f"[{i}] {title}".strip()
-        parts.append(f"{header}\n{content}")
+        block = f"{header}\n{content}"
+
+        remaining = max_context_chars - used
+        if remaining <= 0:
+            break
+        if len(block) > remaining:
+            # Trim the last block to exactly fill the shared budget, then stop.
+            block = block[:remaining].rstrip() + " ..."
+            parts.append(block)
+            break
+        parts.append(block)
+        used += len(block) + 2  # +2 for the "\n\n" separator between blocks
     return "\n\n".join(parts)

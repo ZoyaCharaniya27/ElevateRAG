@@ -41,10 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--modes",
         nargs="+",
-        choices=["vector", "graph", "hybrid", "dense_hybrid"],
+        choices=["vector", "graph", "hybrid", "dense_hybrid", "closed_book"],
         help="Retrieval modes to run when --router is 'none' (default: vector graph hybrid). "
         "hybrid = fused vector+graph (always both); dense_hybrid = vector-store dense+keyword "
-        "blend (no graph). Ignored when a router is active.",
+        "blend (no graph); closed_book = no retrieval baseline (model answers alone). "
+        "Ignored when a router is active.",
     )
     p.add_argument(
         "--questions",

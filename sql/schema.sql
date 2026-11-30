@@ -35,7 +35,14 @@ CREATE TABLE chunks (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_chunks_embedding ON chunks USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1);
+-- ANN index for the embedding column. Previously this was IVFFlat WITH (lists = 1),
+-- which puts every vector in a single list: a query then scans all vectors, so the
+-- "index" provides no pruning and the vector-search latency reported by the benchmark
+-- did not reflect a real ANN index (Z7). HNSW is used instead: it needs no lists tuning
+-- or training pass, gives strong recall out of the box, and matches cosine distance via
+-- vector_cosine_ops (the <=> operator). m / ef_construction are pgvector's documented
+-- defaults, stated explicitly here for reproducibility.
+CREATE INDEX idx_chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 CREATE INDEX idx_chunks_document_id ON chunks (document_id);
 CREATE INDEX idx_chunks_chunk_index ON chunks (document_id, chunk_index);
 CREATE INDEX idx_chunks_content_trgm ON chunks USING GIN (content gin_trgm_ops);
