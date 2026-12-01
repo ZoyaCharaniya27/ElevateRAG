@@ -12,6 +12,8 @@ ALL_MODES = ("vector", "graph", "hybrid", "dense_hybrid", "closed_book")
 ROUTER_LEVELS = ("none", "rules", "llm", "oracle")
 # Modes the router is allowed to choose among (one per question).
 ROUTABLE_MODES = ("vector", "graph", "hybrid")
+# Swappable graph backends used by the 'graph' (and fused 'hybrid') retrieval path.
+GRAPH_BACKENDS = ("neo4j", "networkx")
 
 
 @dataclass
@@ -30,6 +32,7 @@ class BenchmarkConfig:
     judge_model: Optional[str] = None
     router: str = "none"
     router_model: Optional[str] = None
+    graph_backend: str = "neo4j"
 
 
 def _split_csv(value: Optional[str]) -> List[str]:
@@ -62,6 +65,14 @@ def resolve_config(args) -> BenchmarkConfig:
     limit = args.limit if args.limit is not None else int(os.getenv("BENCHMARK_LIMIT", "5"))
     dimension = int(os.getenv("EMBEDDING_DIMENSION", "384"))
 
+    graph_backend = (
+        getattr(args, "graph_backend", None) or os.getenv("GRAPH_BACKEND", "neo4j")
+    ).strip().lower()
+    if graph_backend not in GRAPH_BACKENDS:
+        raise ValueError(
+            f"Unknown graph backend '{graph_backend}'. Valid: {', '.join(GRAPH_BACKENDS)}"
+        )
+
     return BenchmarkConfig(
         backends=backends,
         llms=llms,
@@ -77,4 +88,5 @@ def resolve_config(args) -> BenchmarkConfig:
         judge_model=args.judge,
         router=router,
         router_model=getattr(args, "router_model", None),
+        graph_backend=graph_backend,
     )

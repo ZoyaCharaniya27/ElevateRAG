@@ -102,6 +102,9 @@ python-docx
 # File watching for auto-ingestion
 watchdog
 
+# In-memory graph backend (agent/graph_store networkx adapter; no external DB needed)
+networkx
+
 # Optional: vector DB adapters for the benchmark suite (python -m benchmark)
 qdrant-client
 chromadb

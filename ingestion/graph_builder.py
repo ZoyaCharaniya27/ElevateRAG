@@ -14,8 +14,8 @@ from sentence_transformers import SentenceTransformer
 
 from .chunker import DocumentChunk
 
-# Import graph utilities
-from agent.graph_utils import Neo4jGraphClient
+# Swappable graph backend (neo4j | networkx), selected via GRAPH_BACKEND.
+from agent.graph_store import create_graph_store
 
 # Load environment variables
 load_dotenv()
@@ -30,8 +30,11 @@ class GraphBuilder:
     """Builds knowledge graph from document chunks using SentenceTransformer."""
     
     def __init__(self):
-        """Initialize graph builder."""
-        self.graph_client = Neo4jGraphClient()
+        """Initialize graph builder using the configured graph backend (GRAPH_BACKEND)."""
+        # create_graph_store defaults to neo4j, so existing behaviour is unchanged unless
+        # GRAPH_BACKEND=networkx is set. The store exposes the same add_episode/initialize/
+        # close/clear_graph surface the builder relies on.
+        self.graph_client = create_graph_store()
         self.embedding_model = embedding_model
         self._initialized = False
     

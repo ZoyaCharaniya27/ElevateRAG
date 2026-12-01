@@ -105,6 +105,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="LLM model for --router llm (default: mistral).",
     )
     p.add_argument(
+        "--graph-backend",
+        default=None,
+        choices=["neo4j", "networkx"],
+        help="Graph store used by the 'graph' (and fused 'hybrid') modes: neo4j (external "
+        "DB, default) or networkx (in-memory, no server; persisted to "
+        "./data/networkx_graph.pkl). Defaults to the GRAPH_BACKEND env var, then neo4j.",
+    )
+    p.add_argument(
         "--log-level",
         default="INFO",
         help="Logging level (default: INFO).",

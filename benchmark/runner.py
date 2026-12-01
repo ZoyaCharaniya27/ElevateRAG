@@ -285,7 +285,54 @@ async def run_benchmark(config: BenchmarkConfig) -> str:
             config.judge_model,
         )
 
+    # Select the graph backend (neo4j | networkx) for the 'graph' and fused 'hybrid' modes.
+    # Only set up when a graph-using mode is actually in play, so a pure-vector run never
+    # touches Neo4j or loads networkx.
+    graph_modes = {"graph", "hybrid"}
+    graph_store = None
+    if graph_modes.intersection(config.modes):
+        from agent.graph_store import create_graph_store
+
+        logger.info("Graph backend: %s", config.graph_backend)
+        graph_store = create_graph_store(config.graph_backend)
+        try:
+            await graph_store.initialize()
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "Graph backend '%s' failed to initialize (%s); graph/hybrid modes will "
+                "return empty results.", config.graph_backend, exc,
+            )
+        retrieval.set_graph_store(graph_store)
+
     rows: List[Dict[str, Any]] = []
+    try:
+        await _run_all_backends(config, questions, rows)
+    finally:
+        if graph_store is not None:
+            try:
+                await graph_store.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to close graph store: %s", exc)
+            retrieval.set_graph_store(None)
+
+    _write_csv(rows, config.output_path)
+    logger.info("Wrote %d rows to %s", len(rows), config.output_path)
+
+    # Golden-standard summary report alongside the CSV.
+    try:
+        report_path = write_golden_report(rows, config)
+        logger.info("Wrote golden report to %s", report_path)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to write golden report: %s", exc)
+
+    return config.output_path
+
+
+async def _run_all_backends(
+    config: BenchmarkConfig,
+    questions: List[EvalQuestion],
+    rows: List[Dict[str, Any]],
+) -> None:
     for backend in config.backends:
         try:
             await _run_backend(backend, config, questions, rows)
@@ -308,15 +355,3 @@ async def run_benchmark(config: BenchmarkConfig) -> str:
                     "error": f"backend_init_failed: {exc}",
                 }
             )
-
-    _write_csv(rows, config.output_path)
-    logger.info("Wrote %d rows to %s", len(rows), config.output_path)
-
-    # Golden-standard summary report alongside the CSV.
-    try:
-        report_path = write_golden_report(rows, config)
-        logger.info("Wrote golden report to %s", report_path)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to write golden report: %s", exc)
-
-    return config.output_path

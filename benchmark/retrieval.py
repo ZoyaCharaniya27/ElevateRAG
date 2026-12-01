@@ -161,13 +161,38 @@ def run_closed_book() -> RetrievalOutcome:
     return RetrievalOutcome("closed_book", [], 0.0)
 
 
+# The graph store used by run_graph. Defaults to None, in which case run_graph falls back
+# to the legacy Neo4j singleton (so nothing changes unless a backend is explicitly set).
+# The runner calls set_graph_store(...) once per run based on --graph-backend.
+_graph_store = None
+
+
+def set_graph_store(store) -> None:
+    """Select the graph backend (BaseGraphStore) that run_graph will query."""
+    global _graph_store
+    _graph_store = store
+
+
+def get_graph_store():
+    """Return the currently selected graph store (or None if using the legacy singleton)."""
+    return _graph_store
+
+
 async def run_graph(query_text: str, limit: int) -> RetrievalOutcome:
-    """Graph-only retrieval via the unchanged Neo4j knowledge-graph path."""
+    """Graph-only retrieval via the selected graph backend (Neo4j or NetworkX).
+
+    Uses the store set by ``set_graph_store`` when present; otherwise falls back to the
+    legacy Neo4j ``graph_client`` singleton so existing callers are unaffected.
+    """
     start = time.perf_counter()
     try:
-        from agent.graph_utils import graph_client
+        store = _graph_store
+        if store is not None:
+            records = await store.search(query_text, limit=limit)
+        else:
+            from agent.graph_utils import graph_client
 
-        records = await graph_client.search(query_text, limit=limit)
+            records = await graph_client.search(query_text, limit=limit)
         elapsed = (time.perf_counter() - start) * 1000.0
         return RetrievalOutcome("graph", list(records), elapsed)
     except Exception as exc:  # noqa: BLE001

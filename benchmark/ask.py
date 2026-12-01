@@ -56,19 +56,37 @@ class Session:
         self.limit = limit
         self.show_sources = show_sources
         self.store = None
-        self._backend_dim = int(__import__("os").getenv("EMBEDDING_DIMENSION", "384"))
+        self.graph_store = None
+        import os as _os
+        self._backend_dim = int(_os.getenv("EMBEDDING_DIMENSION", "384"))
+        # Graph backend for graph/hybrid modes (neo4j default | networkx). Selectable via
+        # the GRAPH_BACKEND env var, mirroring the benchmark's --graph-backend.
+        self.graph_backend = _os.getenv("GRAPH_BACKEND", "neo4j").strip().lower()
 
     async def ensure_store(self):
-        """(Re)create the vector store if the backend changed."""
-        if self.store is not None and getattr(self.store, "name", None) == self.backend_name:
-            return
-        if self.store is not None:
+        """(Re)create the vector store if the backend changed; wire the graph backend once."""
+        if self.store is None or getattr(self.store, "name", None) != self.backend_name:
+            if self.store is not None:
+                try:
+                    await self.store.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self.store = create_vector_store(self.backend_name, dimension=self._backend_dim)
+            await self.store.initialize()
+
+        # Set up the selected graph backend once and register it with retrieval.run_graph.
+        if self.graph_store is None:
+            from agent.graph_store import create_graph_store
+
+            self.graph_store = create_graph_store(self.graph_backend)
             try:
-                await self.store.close()
-            except Exception:  # noqa: BLE001
-                pass
-        self.store = create_vector_store(self.backend_name, dimension=self._backend_dim)
-        await self.store.initialize()
+                await self.graph_store.initialize()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Graph backend '%s' failed to initialize (%s); graph/hybrid return empty.",
+                    self.graph_backend, exc,
+                )
+            retrieval.set_graph_store(self.graph_store)
 
     async def close(self):
         if self.store is not None:
@@ -76,6 +94,12 @@ class Session:
                 await self.store.close()
             except Exception:  # noqa: BLE001
                 pass
+        if self.graph_store is not None:
+            try:
+                await self.graph_store.close()
+            except Exception:  # noqa: BLE001
+                pass
+            retrieval.set_graph_store(None)
 
     def describe(self) -> str:
         routing = (
