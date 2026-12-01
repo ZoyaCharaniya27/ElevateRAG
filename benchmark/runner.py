@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 CSV_FIELDS = [
     "backend",
+    "graph_backend",
     "mode",
     "routed_mode",
     "question_id",
@@ -89,13 +90,27 @@ async def _load_from_pg_into(store, dimension: int) -> int:
     return total
 
 
+# Modes whose results depend on the graph backend. Only these are re-run per graph
+# backend in the cross-product; the others produce identical rows regardless of graph DB,
+# so running them once per vector backend avoids meaningless duplicate rows.
+GRAPH_DEPENDENT_MODES = ("graph", "hybrid")
+
+
 async def _run_backend(
     backend: str,
     config: BenchmarkConfig,
     questions: List[EvalQuestion],
     rows: List[Dict[str, Any]],
+    graph_stores: Optional[Dict[str, Any]] = None,
 ) -> None:
-    logger.info("=== Backend: %s ===", backend)
+    """Run one vector backend across all modes, questions and LLMs.
+
+    ``graph_stores`` maps graph-backend name -> an initialized BaseGraphStore. Graph-using
+    modes (graph, hybrid) are run once per graph backend (recording ``graph_backend`` on
+    each row); other modes run once with an empty ``graph_backend``.
+    """
+    graph_stores = graph_stores or {}
+    logger.info("=== Vector backend: %s ===", backend)
     store = create_vector_store(backend, dimension=config.dimension)
     await store.initialize()
 
@@ -127,7 +142,6 @@ async def _run_backend(
                 chosen_mode = await router.choose_mode(
                     config.router, q.question, config.router_model
                 )
-                # Prominent, easy-to-spot statement of the routing decision.
                 logger.info(
                     "ROUTE | %s | router=%s chose mode=%s for: %s",
                     q.id,
@@ -135,28 +149,35 @@ async def _run_backend(
                     chosen_mode.upper(),
                     q.question[:70],
                 )
-            modes_to_run = config.modes
 
-            for mode in modes_to_run:
-                # Tag the router's chosen mode on its row only; other modes stay unrouted
-                # so they serve as the comparison set for the oracle.
+            for mode in config.modes:
                 routed_mode = chosen_mode if mode == chosen_mode else ""
-                outcome = await _retrieve(mode, store, embedding, q.question, config)
-                context = retrieval.build_context(outcome)
-                # recall@k is a property of the retrieval (same for every LLM on this cell)
-                gold = q.relevant_sources or q.relevant_source
-                recall_hit, recall_rank, multi_recall = retrieval.recall_at_k(
-                    outcome, gold
-                )
-                for model_name in config.llms:
-                    gen = await llm_runner.generate(q.question, context, model_name)
-                    score = await _score(q, gen, config)
-                    rows.append(
-                        _build_row(
-                            backend, mode, q, model_name, outcome, gen, context,
-                            score, recall_hit, recall_rank, routed_mode, multi_recall,
-                        )
+                # Graph-dependent modes run once per graph backend; others once (no graph).
+                if mode in GRAPH_DEPENDENT_MODES and graph_stores:
+                    graph_names = list(graph_stores.keys())
+                else:
+                    graph_names = [""]
+
+                for gname in graph_names:
+                    # Point run_graph at the selected graph store for this iteration.
+                    if gname:
+                        retrieval.set_graph_store(graph_stores.get(gname))
+                    outcome = await _retrieve(mode, store, embedding, q.question, config)
+                    context = retrieval.build_context(outcome)
+                    gold = q.relevant_sources or q.relevant_source
+                    recall_hit, recall_rank, multi_recall = retrieval.recall_at_k(
+                        outcome, gold
                     )
+                    for model_name in config.llms:
+                        gen = await llm_runner.generate(q.question, context, model_name)
+                        score = await _score(q, gen, config)
+                        rows.append(
+                            _build_row(
+                                backend, mode, q, model_name, outcome, gen, context,
+                                score, recall_hit, recall_rank, routed_mode, multi_recall,
+                                graph_backend=gname,
+                            )
+                        )
     finally:
         await store.close()
 
@@ -213,6 +234,7 @@ async def _score(q: EvalQuestion, gen, config: BenchmarkConfig):
 def _build_row(
     backend, mode, q, model_name, outcome, gen, context, score,
     recall_hit=None, recall_rank=None, routed_mode="", multi_recall=None,
+    graph_backend="",
 ) -> Dict[str, Any]:
     errors = [e for e in (outcome.error, gen.error) if e]
     # num_gold = number of distinct gold passages for this question.
@@ -221,6 +243,7 @@ def _build_row(
     )
     row = {
         "backend": backend,
+        "graph_backend": graph_backend,
         "mode": mode,
         "routed_mode": routed_mode,
         "question_id": q.id,
@@ -267,8 +290,9 @@ async def run_benchmark(config: BenchmarkConfig) -> str:
         questions = questions[: config.max_questions]
 
     logger.info(
-        "Benchmark: backends=%s llms=%s modes=%s questions=%d",
+        "Benchmark: vector_backends=%s graph_backends=%s llms=%s modes=%s questions=%d",
         config.backends,
+        config.graph_backends,
         config.llms,
         config.modes,
         len(questions),
@@ -285,35 +309,37 @@ async def run_benchmark(config: BenchmarkConfig) -> str:
             config.judge_model,
         )
 
-    # Select the graph backend (neo4j | networkx) for the 'graph' and fused 'hybrid' modes.
-    # Only set up when a graph-using mode is actually in play, so a pure-vector run never
-    # touches Neo4j or loads networkx.
+    # Initialize every requested graph backend up front (one store each), but only when a
+    # graph-using mode is actually in play. Graph-dependent modes are then run once per
+    # graph backend inside _run_backend, giving the vector x graph cross-product. A pure
+    # vector/closed_book run never touches Neo4j or loads networkx.
     graph_modes = {"graph", "hybrid"}
-    graph_store = None
+    graph_stores: Dict[str, Any] = {}
     if graph_modes.intersection(config.modes):
         from agent.graph_store import create_graph_store
 
-        logger.info("Graph backend: %s", config.graph_backend)
-        graph_store = create_graph_store(config.graph_backend)
-        try:
-            await graph_store.initialize()
-        except Exception as exc:  # noqa: BLE001
-            logger.error(
-                "Graph backend '%s' failed to initialize (%s); graph/hybrid modes will "
-                "return empty results.", config.graph_backend, exc,
-            )
-        retrieval.set_graph_store(graph_store)
+        logger.info("Graph backends: %s", ", ".join(config.graph_backends))
+        for gname in config.graph_backends:
+            gstore = create_graph_store(gname)
+            try:
+                await gstore.initialize()
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Graph backend '%s' failed to initialize (%s); graph/hybrid rows for "
+                    "it will be empty.", gname, exc,
+                )
+            graph_stores[gname] = gstore
 
     rows: List[Dict[str, Any]] = []
     try:
-        await _run_all_backends(config, questions, rows)
+        await _run_all_backends(config, questions, rows, graph_stores)
     finally:
-        if graph_store is not None:
+        for gname, gstore in graph_stores.items():
             try:
-                await graph_store.close()
+                await gstore.close()
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Failed to close graph store: %s", exc)
-            retrieval.set_graph_store(None)
+                logger.warning("Failed to close graph store '%s': %s", gname, exc)
+        retrieval.set_graph_store(None)
 
     _write_csv(rows, config.output_path)
     logger.info("Wrote %d rows to %s", len(rows), config.output_path)
@@ -332,15 +358,17 @@ async def _run_all_backends(
     config: BenchmarkConfig,
     questions: List[EvalQuestion],
     rows: List[Dict[str, Any]],
+    graph_stores: Optional[Dict[str, Any]] = None,
 ) -> None:
     for backend in config.backends:
         try:
-            await _run_backend(backend, config, questions, rows)
+            await _run_backend(backend, config, questions, rows, graph_stores)
         except Exception as exc:  # noqa: BLE001
             logger.error("Backend '%s' failed to run: %s", backend, exc)
             rows.append(
                 {
                     "backend": backend,
+                    "graph_backend": "",
                     "mode": "",
                     "question_id": "",
                     "question": "",

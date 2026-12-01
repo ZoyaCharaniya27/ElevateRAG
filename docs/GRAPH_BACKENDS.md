@@ -67,6 +67,40 @@ Both backends appear in the report under the `mode` column exactly as before; ru
 same questions with `--graph-backend neo4j` vs `networkx` lets you compare the two graph
 engines head-to-head.
 
+## Cross-product: each vector DB × each graph DB in one run
+
+Use `--graph-backends` (plural) to benchmark every vector backend against every graph
+backend in a single run. The graph-dependent modes (`graph`, `hybrid`) are run once per
+graph backend, and every row records both engines in the `backend` and `graph_backend`
+CSV columns. Non-graph modes (`vector`, `dense_hybrid`, `closed_book`) run once per vector
+backend with an empty `graph_backend` (they don't touch the graph, so there's nothing to
+multiply).
+
+Each graph backend must be **populated before** the run — the benchmark queries the graphs,
+it doesn't build them. So ingest once per graph backend first:
+
+```bash
+# build the Neo4j graph
+GRAPH_BACKEND=neo4j    python -m ingestion.ingest --documents ./data/corpus_real --clean
+# build the NetworkX graph (pickle file)
+GRAPH_BACKEND=networkx python -m ingestion.ingest --documents ./data/corpus_real --clean
+
+# one benchmark run over the full cross-product
+python -m benchmark --backends pgvector qdrant chroma --load-from-pg \
+  --llms mistral llama3 \
+  --modes vector graph hybrid closed_book \
+  --graph-backends neo4j networkx \
+  --questions data/eval_questions_real.json --output results/xprod.csv
+```
+
+The report (`golden_report.md`) then includes **By graph backend** and **By vector × graph
+combination** tables, ranking every (vector DB, graph DB) pairing by average score. The CSV
+has a `graph_backend` column you can pivot on directly.
+
+> Note: re-ingesting the NetworkX graph overwrites `./data/networkx_graph.pkl`; the Neo4j
+> graph lives in the Neo4j server. The two are independent, so build both before the
+> cross-product run. The single-value `--graph-backend` form still works for one-backend runs.
+
 ## Tests
 
 `tests/test_graph_store.py` covers the shared tokenizer, factory validation, and the

@@ -11,6 +11,17 @@ import types
 
 import pytest
 
+# Stub optional imports pulled in at MODULE-IMPORT time by modules under test, so test
+# collection works without them installed. Guarded so the real packages are used when
+# present (e.g. on a developer machine or CI with requirements installed).
+if "dotenv" not in sys.modules:
+    try:
+        import dotenv  # noqa: F401
+    except ImportError:
+        _dotenv = types.ModuleType("dotenv")
+        _dotenv.load_dotenv = lambda *a, **k: None
+        sys.modules["dotenv"] = _dotenv
+
 
 @pytest.fixture(autouse=True)
 def _stub_heavy_imports(monkeypatch):
