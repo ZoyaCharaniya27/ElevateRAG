@@ -41,11 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--modes",
         nargs="+",
-        choices=["vector", "graph", "hybrid", "dense_hybrid", "closed_book"],
+        choices=["vector", "bm25", "graph", "hybrid", "dense_hybrid", "closed_book"],
         help="Retrieval modes to run when --router is 'none' (default: vector graph hybrid). "
-        "hybrid = fused vector+graph (always both); dense_hybrid = vector-store dense+keyword "
-        "blend (no graph); closed_book = no retrieval baseline (model answers alone). "
-        "Ignored when a router is active.",
+        "bm25 = pure lexical baseline (design-doc V1); hybrid = fused vector+graph (always "
+        "both); dense_hybrid = vector-store dense+keyword blend (no graph); closed_book = no "
+        "retrieval baseline (model answers alone). Ignored when a router is active.",
     )
     p.add_argument(
         "--questions",
@@ -120,6 +120,20 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["neo4j", "networkx"],
         help="Legacy single-backend form of --graph-backends (one graph store). Defaults "
         "to the GRAPH_BACKEND env var, then neo4j. Prefer --graph-backends.",
+    )
+    p.add_argument(
+        "--reranker",
+        default=None,
+        choices=["none", "lexical", "cross_encoder"],
+        help="Rerank retrieved candidates before generation (design-doc V4): none; lexical "
+        "(offline overlap reranker); cross_encoder (bge-reranker-v2-m3, needs the model at "
+        "runtime). Default: none.",
+    )
+    p.add_argument(
+        "--rerank-top-n",
+        type=int,
+        default=None,
+        help="Keep this many candidates after reranking (default: 5).",
     )
     p.add_argument(
         "--log-level",

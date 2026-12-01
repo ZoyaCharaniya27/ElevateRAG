@@ -22,6 +22,9 @@ class EvalQuestion:
     relevant_sources: list = field(default_factory=list)
     # Optional dev/test tag (e.g. HotpotQA loader sets this); None if unsplit.
     split: Optional[str] = None
+    # Query type for the per-type accuracy breakdown (single_hop/multi_hop/comparison/
+    # temporal/global). Classified from the question when not provided by the dataset.
+    query_type: Optional[str] = None
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -75,7 +78,7 @@ def load_questions(path: str = DEFAULT_QUESTIONS_PATH) -> List[EvalQuestion]:
             raise ValueError(f"Question #{idx + 1} in {path} is missing 'question'.")
         known = {
             "id", "question", "expected", "notes", "must_include",
-            "relevant_source", "relevant_sources", "split",
+            "relevant_source", "relevant_sources", "split", "query_type",
         }
         extra = {k: v for k, v in item.items() if k not in known}
         must_include = item.get("must_include") or []
@@ -86,6 +89,11 @@ def load_questions(path: str = DEFAULT_QUESTIONS_PATH) -> List[EvalQuestion]:
         if not isinstance(rel_many, list):
             rel_many = [rel_many]
         rel_many = [str(s).strip() for s in rel_many if s]
+        from benchmark.query_types import classify_query_type
+
+        qtype = classify_query_type(
+            text, num_gold=len(rel_many), explicit=item.get("query_type")
+        )
         questions.append(
             EvalQuestion(
                 id=str(item.get("id") or f"q{idx + 1}"),
@@ -96,6 +104,7 @@ def load_questions(path: str = DEFAULT_QUESTIONS_PATH) -> List[EvalQuestion]:
                 relevant_source=rel_one,
                 relevant_sources=rel_many,
                 split=item.get("split"),
+                query_type=qtype,
                 extra=extra,
             )
         )
