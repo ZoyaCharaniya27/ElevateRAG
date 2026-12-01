@@ -79,6 +79,37 @@ def _group_table(rows, key_field, score_field="score_overall") -> str:
     return header + "\n".join(lines) + "\n"
 
 
+def _combo_table(rows, score_field="score_overall") -> str:
+    """Average score/latency per (vector backend, graph backend) pairing."""
+    groups: Dict[tuple, Dict[str, Any]] = defaultdict(
+        lambda: {"score": [], "ret": [], "gen": [], "n": 0}
+    )
+    for r in rows:
+        key = (str(r.get("backend", "")), str(r.get("graph_backend", "")))
+        g = groups[key]
+        g["score"].append(_f(r.get(score_field)))
+        g["ret"].append(_f(r.get("retrieval_latency_ms")))
+        g["gen"].append(_f(r.get("generation_latency_ms")))
+        g["n"] += 1
+
+    header = (
+        "| vector backend | graph backend | rows | avg overall score "
+        "| avg retrieval ms | avg generation ms |\n|---|---|---|---|---|---|\n"
+    )
+    lines = []
+
+    def sort_key(item):
+        s = _avg(item[1]["score"])
+        return (-(s if s == s else -1e9),)
+
+    for (vb, gb), g in sorted(groups.items(), key=sort_key):
+        lines.append(
+            f"| {vb or '(none)'} | {gb or '(none)'} | {g['n']} | {_fmt(_avg(g['score']))} "
+            f"| {_fmt_ms(_avg(g['ret']))} | {_fmt_ms(_avg(g['gen']))} |"
+        )
+    return header + "\n".join(lines) + "\n"
+
+
 def _dedup_retrieval_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One row per (backend, mode, question_id) for retrieval-centric metrics.
 
@@ -87,7 +118,9 @@ def _dedup_retrieval_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     seen: Dict[tuple, Dict[str, Any]] = {}
     for r in rows:
-        key = (r.get("backend"), r.get("mode"), r.get("question_id"))
+        # Include graph_backend so the same (backend, mode, question) under different graph
+        # backends is not collapsed in the cross-product.
+        key = (r.get("backend"), r.get("graph_backend"), r.get("mode"), r.get("question_id"))
         if key not in seen:
             seen[key] = r
     return list(seen.values())
@@ -210,6 +243,22 @@ def write_golden_report(rows: List[Dict[str, Any]], config) -> str:
     lines.append(_group_table(rows, "backend"))
     lines.append("\n## By retrieval mode\n")
     lines.append(_group_table(rows, "mode"))
+
+    # Graph-backend breakdowns only when more than one graph backend was used (or any row
+    # carries a graph_backend), so single-graph runs are not cluttered.
+    graph_backends_present = sorted(
+        {str(r.get("graph_backend")) for r in rows if r.get("graph_backend")}
+    )
+    if graph_backends_present:
+        lines.append("\n## By graph backend (graph/hybrid modes only)\n")
+        graph_rows = [r for r in rows if r.get("graph_backend")]
+        lines.append(_group_table(graph_rows, "graph_backend"))
+        lines.append("\n## By vector × graph combination (graph/hybrid modes only)\n")
+        lines.append(
+            "Each row is one (vector backend, graph backend) pairing, scored over the "
+            "graph-dependent modes (graph, hybrid). This is the cross-product comparison.\n\n"
+        )
+        lines.append(_combo_table(graph_rows))
 
     # --- Retrieval-quality & latency sections (dedup to one row per backend/mode/question,
     #     since recall and retrieval latency repeat across LLMs for the same retrieval). ---

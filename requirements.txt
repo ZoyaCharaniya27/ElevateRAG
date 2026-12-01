@@ -102,6 +102,14 @@ python-docx
 # File watching for auto-ingestion
 watchdog
 
+# In-memory graph backend (agent/graph_store networkx adapter; no external DB needed)
+networkx
+
+# Embedding model used by ingestion and the graph/embedding providers
+# (all-MiniLM-L6-v2). Pulls torch + transformers transitively. Required — the code
+# imports sentence_transformers directly, so it must be installed for ingestion to run.
+sentence-transformers
+
 # Optional: vector DB adapters for the benchmark suite (python -m benchmark)
 qdrant-client
 chromadb

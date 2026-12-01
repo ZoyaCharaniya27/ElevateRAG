@@ -105,6 +105,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="LLM model for --router llm (default: mistral).",
     )
     p.add_argument(
+        "--graph-backends",
+        nargs="+",
+        choices=["neo4j", "networkx"],
+        help="One or more graph stores to benchmark for the 'graph' and fused 'hybrid' "
+        "modes. Listing several runs the cross-product: each vector --backend is tested "
+        "against each graph backend, and every row records both in the 'backend' and "
+        "'graph_backend' columns. Each graph backend must already be ingested (run "
+        "ingestion once per GRAPH_BACKEND). Default: neo4j.",
+    )
+    p.add_argument(
+        "--graph-backend",
+        default=None,
+        choices=["neo4j", "networkx"],
+        help="Legacy single-backend form of --graph-backends (one graph store). Defaults "
+        "to the GRAPH_BACKEND env var, then neo4j. Prefer --graph-backends.",
+    )
+    p.add_argument(
         "--log-level",
         default="INFO",
         help="Logging level (default: INFO).",
