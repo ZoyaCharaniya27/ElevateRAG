@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-ALL_MODES = ("vector", "graph", "hybrid", "dense_hybrid", "closed_book")
+ALL_MODES = ("vector", "bm25", "graph", "hybrid", "dense_hybrid", "closed_book")
 ROUTER_LEVELS = ("none", "rules", "llm", "oracle")
 # Modes the router is allowed to choose among (one per question).
 ROUTABLE_MODES = ("vector", "graph", "hybrid")
@@ -35,6 +35,9 @@ class BenchmarkConfig:
     # Graph backends to benchmark. Graph-using modes (graph, hybrid) run once per graph
     # backend, so you can compare each vector DB against each graph DB (cross-product).
     graph_backends: List[str] = field(default_factory=lambda: ["neo4j"])
+    # Reranker applied to retrieved candidates before generation (design-doc V4).
+    reranker: str = "none"
+    rerank_top_n: int = 5
 
     @property
     def graph_backend(self) -> str:
@@ -105,4 +108,6 @@ def resolve_config(args) -> BenchmarkConfig:
         router=router,
         router_model=getattr(args, "router_model", None),
         graph_backends=graph_backends,
+        reranker=(getattr(args, "reranker", None) or os.getenv("RERANKER", "none")).strip().lower(),
+        rerank_top_n=getattr(args, "rerank_top_n", None) or 5,
     )

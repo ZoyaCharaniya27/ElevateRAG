@@ -23,6 +23,10 @@ from benchmark.report import write_golden_report
 
 logger = logging.getLogger(__name__)
 
+# Reranker applied between retrieval and generation (design-doc V4). Built once per run in
+# run_benchmark from config.reranker; None means no reranking (identity).
+_reranker = None
+
 CSV_FIELDS = [
     "backend",
     "graph_backend",
@@ -30,6 +34,7 @@ CSV_FIELDS = [
     "routed_mode",
     "question_id",
     "question",
+    "query_type",
     "llm_model",
     "retrieval_latency_ms",
     "generation_latency_ms",
@@ -96,6 +101,33 @@ async def _load_from_pg_into(store, dimension: int) -> int:
 GRAPH_DEPENDENT_MODES = ("graph", "hybrid")
 
 
+async def _build_bm25_index(store, config: BenchmarkConfig) -> None:
+    """Build and install a BM25 index over the current backend's chunk corpus.
+
+    Pulls chunks from the store's iter_all_chunks when available, otherwise from pgvector
+    (the canonical chunk source). Installs it via retrieval.set_bm25_index.
+    """
+    from benchmark.bm25 import BM25Index
+
+    chunks = []
+    try:
+        if hasattr(store, "iter_all_chunks"):
+            chunks = await store.iter_all_chunks()
+        if not chunks:
+            from agent.vector_store.pgvector_store import PgVectorStore
+
+            src = PgVectorStore(dimension=config.dimension)
+            await src.initialize()
+            chunks = await src.iter_all_chunks()
+            await src.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not load chunks for BM25 index: %s", exc)
+        chunks = []
+
+    retrieval.set_bm25_index(BM25Index(chunks) if chunks else None)
+    logger.info("BM25 index built over %d chunks.", len(chunks))
+
+
 async def _run_backend(
     backend: str,
     config: BenchmarkConfig,
@@ -123,6 +155,10 @@ async def _run_backend(
             logger.info("Backend %s has %d chunks.", backend, chunk_count)
         except Exception:  # noqa: BLE001
             pass
+
+        # Build the BM25 lexical index once for this backend (design-doc V1 baseline).
+        if "bm25" in config.modes:
+            await _build_bm25_index(store, config)
 
         for q in questions:
             logger.info("[%s] Question %s: %s", backend, q.id, q.question[:80])
@@ -163,6 +199,12 @@ async def _run_backend(
                     if gname:
                         retrieval.set_graph_store(graph_stores.get(gname))
                     outcome = await _retrieve(mode, store, embedding, q.question, config)
+                    # Optional reranker (design-doc V4): re-order candidates, keep top-n.
+                    # Skip for closed_book (no retrieved records to rerank).
+                    if _reranker is not None and mode != "closed_book" and outcome.records:
+                        outcome.records = _reranker.rerank(
+                            q.question, outcome.records, config.rerank_top_n
+                        )
                     context = retrieval.build_context(outcome)
                     gold = q.relevant_sources or q.relevant_source
                     recall_hit, recall_rank, multi_recall = retrieval.recall_at_k(
@@ -200,6 +242,9 @@ async def _retrieve(mode, store, embedding, question, config):
         return await retrieval.run_dense_hybrid(
             store, embedding, question, config.limit, config.text_weight
         )
+    if mode == "bm25":
+        # Pure lexical baseline (design-doc V1). Index built once per backend in _run_backend.
+        return await retrieval.run_bm25(question, config.limit)
     if mode == "graph":
         return await retrieval.run_graph(question, config.limit)
     if mode == "closed_book":
@@ -248,6 +293,7 @@ def _build_row(
         "routed_mode": routed_mode,
         "question_id": q.id,
         "question": q.question,
+        "query_type": q.query_type or "",
         "llm_model": model_name,
         "retrieval_latency_ms": round(outcome.latency_ms, 2),
         "generation_latency_ms": round(gen.generation_latency_ms, 2),
@@ -309,6 +355,16 @@ async def run_benchmark(config: BenchmarkConfig) -> str:
             config.judge_model,
         )
 
+    # Build the reranker once (design-doc V4). "none" => identity (no reranking).
+    global _reranker
+    if config.reranker and config.reranker != "none":
+        from benchmark.rerank import make_reranker
+
+        _reranker = make_reranker(config.reranker)
+        logger.info("Reranker: %s (top_n=%d)", config.reranker, config.rerank_top_n)
+    else:
+        _reranker = None
+
     # Initialize every requested graph backend up front (one store each), but only when a
     # graph-using mode is actually in play. Graph-dependent modes are then run once per
     # graph backend inside _run_backend, giving the vector x graph cross-product. A pure
@@ -331,8 +387,12 @@ async def run_benchmark(config: BenchmarkConfig) -> str:
             graph_stores[gname] = gstore
 
     rows: List[Dict[str, Any]] = []
+    graph_quality_md = ""
     try:
         await _run_all_backends(config, questions, rows, graph_stores)
+        # Graph-quality checks (design doc): compute while the stores are still open.
+        if graph_stores:
+            graph_quality_md = await _graph_quality_section(graph_stores, questions)
     finally:
         for gname, gstore in graph_stores.items():
             try:
@@ -346,12 +406,43 @@ async def run_benchmark(config: BenchmarkConfig) -> str:
 
     # Golden-standard summary report alongside the CSV.
     try:
-        report_path = write_golden_report(rows, config)
+        report_path = write_golden_report(rows, config, extra_sections=graph_quality_md)
         logger.info("Wrote golden report to %s", report_path)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to write golden report: %s", exc)
 
     return config.output_path
+
+
+async def _graph_quality_section(graph_stores: Dict[str, Any], questions) -> str:
+    """Build a markdown graph-quality section (coverage + shape) per graph backend."""
+    from benchmark.graph_quality import graph_quality_report
+
+    gold = [q.expected for q in questions if q.expected]
+    out = ["\n## Graph quality checks\n"]
+    out.append(
+        "Answer-entity coverage = share of gold answers whose entity appears as a graph "
+        "node; the design plan treats < 0.60 as a graph that needs rebuilding before graph "
+        "QA results count (Han et al.). avg degree = 2*edges/nodes.\n\n"
+    )
+    out.append(
+        "| graph backend | nodes | edges | episodes | entities | avg degree | "
+        "answer-entity coverage |\n|---|---|---|---|---|---|---|\n"
+    )
+    for gname, gstore in graph_stores.items():
+        try:
+            gq = await graph_quality_report(gstore, gold)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Graph-quality check failed for '%s': %s", gname, exc)
+            continue
+        cov = gq.get("answer_entity_coverage")
+        cov_str = "n/a" if cov is None else f"{cov:.3f}"
+        out.append(
+            f"| {gname} | {gq.get('total_nodes')} | {gq.get('total_relationships')} "
+            f"| {gq.get('episodes')} | {gq.get('entities')} | {gq.get('avg_degree')} "
+            f"| {cov_str} |\n"
+        )
+    return "".join(out)
 
 
 async def _run_all_backends(

@@ -150,6 +150,39 @@ async def run_hybrid(
     return RetrievalOutcome("hybrid", merged, elapsed, "; ".join(errs))
 
 
+# BM25 lexical index over the current vector backend's chunk corpus. The runner builds it
+# once per backend via set_bm25_index; run_bm25 queries it. None => BM25 mode errors cleanly.
+_bm25_index = None
+
+
+def set_bm25_index(index) -> None:
+    """Install the BM25 index (a bm25.BM25Index) that run_bm25 will query."""
+    global _bm25_index
+    _bm25_index = index
+
+
+def get_bm25_index():
+    return _bm25_index
+
+
+async def run_bm25(query_text: str, limit: int) -> RetrievalOutcome:
+    """Pure lexical BM25 retrieval (design-doc baseline V1). Needs a prebuilt index."""
+    start = time.perf_counter()
+    index = _bm25_index
+    if index is None:
+        out = RetrievalOutcome("bm25", [], 0.0)
+        out.error = "bm25_index_unavailable"
+        return out
+    try:
+        records = index.search(query_text, limit=limit)
+        elapsed = (time.perf_counter() - start) * 1000.0
+        return RetrievalOutcome("bm25", list(records), elapsed)
+    except Exception as exc:  # noqa: BLE001
+        elapsed = (time.perf_counter() - start) * 1000.0
+        logger.warning("BM25 retrieval failed: %s", exc)
+        return RetrievalOutcome("bm25", [], elapsed, str(exc))
+
+
 def run_closed_book() -> RetrievalOutcome:
     """Closed-book baseline: NO retrieval. The model answers from its own parameters only.
 

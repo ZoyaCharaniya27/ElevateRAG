@@ -110,6 +110,37 @@ def _combo_table(rows, score_field="score_overall") -> str:
     return header + "\n".join(lines) + "\n"
 
 
+def _query_type_mode_table(rows, score_field="score_overall") -> str:
+    """Average score for each (query_type, mode) cell, with bootstrap 95% CIs on the mean."""
+    from benchmark.stats import bootstrap_ci
+
+    groups: Dict[tuple, List[float]] = defaultdict(list)
+    for r in rows:
+        qt = str(r.get("query_type") or "")
+        if not qt:
+            continue
+        s = _f(r.get(score_field))
+        if s == s:  # drop NaN
+            groups[(qt, str(r.get("mode", "")))].append(s)
+
+    header = (
+        "| query type | mode | n | avg overall score | 95% CI |\n|---|---|---|---|---|\n"
+    )
+    if not groups:
+        return header + "| (no typed questions) | | 0 | n/a | n/a |\n"
+    lines = []
+    # Sort by query type then score desc.
+    for (qt, mode), vals in sorted(
+        groups.items(), key=lambda kv: (kv[0][0], -_avg(kv[1]))
+    ):
+        mean, lo, hi = bootstrap_ci(vals)
+        lines.append(
+            f"| {qt} | {mode or '(none)'} | {len(vals)} | {_fmt(mean)} "
+            f"| [{_fmt(lo)}, {_fmt(hi)}] |"
+        )
+    return header + "\n".join(lines) + "\n"
+
+
 def _dedup_retrieval_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One row per (backend, mode, question_id) for retrieval-centric metrics.
 
@@ -192,7 +223,7 @@ def _gen_latency_table(rows, key_field) -> str:
     return header + "\n".join(lines) + "\n"
 
 
-def write_golden_report(rows: List[Dict[str, Any]], config) -> str:
+def write_golden_report(rows: List[Dict[str, Any]], config, extra_sections: str = "") -> str:
     output_csv = config.output_path
     report_path = os.path.join(
         os.path.dirname(output_csv) or ".", "golden_report.md"
@@ -227,9 +258,14 @@ def write_golden_report(rows: List[Dict[str, Any]], config) -> str:
             if _f(r.get("recall_at_k")) == _f(r.get("recall_at_k"))
         ]
         overall_recall = _avg(recall_vals) if recall_vals else float("nan")
+        # Bootstrap 95% CI on the mean overall score (design-doc statistical rigour).
+        from benchmark.stats import bootstrap_ci
+
+        _, ci_lo, ci_hi = bootstrap_ci([_f(r.get("score_overall")) for r in scored])
         lines.append("\n## Overall accuracy\n")
         lines.append(
-            f"- **Average overall score: {_fmt(overall)}**\n"
+            f"- **Average overall score: {_fmt(overall)}** "
+            f"(95% CI [{_fmt(ci_lo)}, {_fmt(ci_hi)}])\n"
             f"- Average token-F1: {_fmt(f1)}\n"
             f"- Average keyword coverage: {_fmt(kw)}\n"
             f"- Average embedding similarity: {_fmt(emb)}\n"
@@ -243,6 +279,16 @@ def write_golden_report(rows: List[Dict[str, Any]], config) -> str:
     lines.append(_group_table(rows, "backend"))
     lines.append("\n## By retrieval mode\n")
     lines.append(_group_table(rows, "mode"))
+
+    # Accuracy by query type x mode — the design doc's central breakdown ("the whole
+    # hypothesis lives in the breakdown"). Shown when any row carries a query_type.
+    if any(r.get("query_type") for r in rows):
+        lines.append("\n## Accuracy by query type and mode\n")
+        lines.append(
+            "Average overall score per (query type, retrieval mode). Vector modes are "
+            "expected to win single-hop; graph/hybrid to win multi-hop and comparison.\n\n"
+        )
+        lines.append(_query_type_mode_table(rows))
 
     # Graph-backend breakdowns only when more than one graph backend was used (or any row
     # carries a graph_backend), so single-graph runs are not cluttered.
@@ -306,6 +352,10 @@ def write_golden_report(rows: List[Dict[str, Any]], config) -> str:
 
     # --- Router analysis: oracle upper bound, and (if a live router ran) its regret. ---
     lines.append(_router_section(rows, config))
+
+    # Precomputed sections passed in by the runner (e.g. graph-quality checks).
+    if extra_sections:
+        lines.append(extra_sections)
 
     content = "".join(lines)
     with open(report_path, "w", encoding="utf-8") as f:
